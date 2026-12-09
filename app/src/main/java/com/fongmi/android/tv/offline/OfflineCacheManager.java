@@ -1,7 +1,13 @@
 package com.fongmi.android.tv.offline;
 
 import com.fongmi.android.tv.App;
+import android.util.Log;
+
+import com.fongmi.android.tv.api.SiteApi;
+import com.fongmi.android.tv.bean.Episode;
+import com.fongmi.android.tv.bean.Flag;
 import com.fongmi.android.tv.bean.OfflineCache;
+import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.db.OfflineDatabase;
 import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.utils.Task;
@@ -29,6 +35,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public class OfflineCacheManager {
 
+    private static final String TAG = "OfflineCache";
+
     private static final class Holder {
         private static final OfflineCacheManager INSTANCE = new OfflineCacheManager();
     }
@@ -48,8 +56,16 @@ public class OfflineCacheManager {
 
     private volatile boolean loaded;
     private volatile boolean running;
-    private volatile OfflineDownloader current;
     private volatile String currentKey;
+    /** 同时下载的任务数。原来完全串行，批量缓存时后面的排队太久，播放地址签名早就过期了。 */
+    private static final int MAX_PARALLEL = 3;
+    /** 排队超过这个时长，下载前重新解析一次播放地址（HLS 直链带签名时效）。 */
+    private static final long URL_REFRESH_AFTER_MS = 180_000L;
+    private final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(MAX_PARALLEL);
+    /** 正在跑的任务，pause 时统一取消。 */
+    private final Set<OfflineDownloader> active = ConcurrentHashMap.newKeySet();
+    /** 已提交到线程池、尚未结束的 key，防止同一任务被重复调度。 */
+    private final Set<String> inflight = ConcurrentHashMap.newKeySet();
     /** 应用内更新下载期间暂停缓存队列，避免两条 16 路下载互相抢带宽。 */
     private volatile boolean paused;
     /** 失败自动重排次数（内存态，不落库）。 */
@@ -196,7 +212,6 @@ public class OfflineCacheManager {
         ensureLoaded();
         canceled.add(key);
         retries.remove(key);
-        if (key.equals(currentKey) && current != null) current.cancel();
         map.remove(key);
         OfflineDatabase.get().getOfflineCacheDao().delete(key);
         // 删几百个分片放后台，避免主线程掉帧
@@ -214,41 +229,50 @@ public class OfflineCacheManager {
     }
 
     private void startQueue() {
+        if (paused) return;
         synchronized (lock) {
             if (running) return;
             running = true;
         }
-        Task.execute(this::runQueue);
+        Task.execute(this::dispatch);
     }
 
-    private void runQueue() {
-        while (true) {
-            // 应用内更新期间让路：当前那一集会被中断并退回队列，更新结束后自动续跑
-            if (paused) {
-                synchronized (lock) {
-                    running = false;
-                }
-                return;
-            }
+    /**
+     * 派发器：把 QUEUED 的任务提交到固定 3 线程的池子里并行下载。
+     * 每个任务结束后会再调一次 startQueue，把排队中的补上。
+     */
+    private void dispatch() {
+        while (!paused) {
             OfflineCache next = nextQueued();
-            if (next == null) {
-                synchronized (lock) {
-                    if (nextQueued() == null && !paused) {
-                        running = false;
-                        return;
-                    }
+            if (next == null) break;
+            String key = next.getKey();
+            if (!inflight.add(key)) break;
+            next.setStatus(OfflineCache.DOWNLOADING);
+            persist(next);
+            notifyChanged(key);
+            pool.execute(() -> {
+                try {
+                    download(next);
+                } finally {
+                    inflight.remove(key);
+                    startQueue();
                 }
-                continue;
-            }
-            download(next);
+            });
+        }
+        synchronized (lock) {
+            running = false;
         }
     }
 
     /** 应用内更新开始时调用：暂停排队并中断当前这一集（退回队列，不算失败）。 */
     public void pauseForUpdate() {
         paused = true;
-        OfflineDownloader downloader = current;
-        if (downloader != null) downloader.cancel();
+        for (OfflineDownloader downloader : active) {
+            try {
+                downloader.cancel();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     /** 应用内更新结束（成功/失败/取消）后调用，恢复缓存队列。 */
@@ -256,6 +280,39 @@ public class OfflineCacheManager {
         if (!paused) return;
         paused = false;
         startQueue();
+    }
+
+    /**
+     * 重新解析播放地址：站点详情 -> 同名分集 -> 播放接口。
+     * 只在排队超过 {@link #URL_REFRESH_AFTER_MS} 时调用，避免正常下载多做一次网络请求。
+     */
+    private String refreshPlayUrl(OfflineCache item) {
+        long waited = System.currentTimeMillis() - item.getCreatedAt();
+        if (waited < URL_REFRESH_AFTER_MS) return null;
+        String siteKey = item.getSiteKey();
+        String vodId = item.getVodId();
+        String epName = item.getEpisodeName();
+        if (siteKey == null || vodId == null || epName == null) return null;
+        try {
+            Result detail = SiteApi.detailContent(siteKey, vodId);
+            if (detail == null || detail.getList().isEmpty()) return null;
+            for (Flag flag : detail.getList().get(0).getFlags()) {
+                for (Episode ep : flag.getEpisodes()) {
+                    if (!epName.equals(ep.getName())) continue;
+                    Result play = SiteApi.playerContent(siteKey, flag.getFlag(), ep.getUrl());
+                    String fresh = play == null || play.getUrl() == null ? "" : play.getUrl().v();
+                    if (!fresh.isEmpty()) {
+                        item.setEpisodeUrl(fresh);
+                        persist(item);
+                        Log.i(TAG, "refreshed play url for " + item.getVodName() + " / " + epName);
+                        return fresh;
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            Log.w(TAG, "refresh play url failed: " + e);
+        }
+        return null;
     }
 
     private OfflineCache nextQueued() {
@@ -279,10 +336,13 @@ public class OfflineCacheManager {
         persist(item);
         notifyChanged(key);
         OfflineDownloader downloader = new OfflineDownloader();
-        current = downloader;
+        active.add(downloader);
+        // 排队久了入队的播放地址（HLS 签名）已经过期，先重新解析一次，失败才退回原地址
+        String playUrl = refreshPlayUrl(item);
+        if (playUrl == null || playUrl.isEmpty()) playUrl = item.getEpisodeUrl();
         int[] last = {-1};
         try {
-            File file = downloader.run(item.getEpisodeUrl(), dir(key), (percent, bytes) -> {
+            File file = downloader.run(playUrl, dir(key), (percent, bytes) -> {
                 if (canceled.contains(key)) return;
                 boolean changed = percent == 0 || percent == 100 || percent - last[0] >= 2;
                 if (!changed) return;
@@ -318,7 +378,7 @@ public class OfflineCacheManager {
                 }
             }
         } finally {
-            current = null;
+            active.remove(downloader);
             currentKey = null;
             notifyChanged(key);
         }
