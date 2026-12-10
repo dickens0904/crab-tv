@@ -691,11 +691,18 @@ public class PlayerManager implements ParseCallback {
     private void retryFatalSource() {
         if (spec == null || spec.getUrl() == null) return;
         if (SystemClock.elapsedRealtime() - startMs >= Constant.TIMEOUT_PLAY) return;
+        // 2026-12-10: 保留播放进度。之前固定 C.TIME_UNSET，任何中途 FATAL
+        // （典型是缓存播放时本地分片请求失败）都会让用户"卡一下然后跳回开头"。
+        long resume = 0;
+        try {
+            resume = Math.max(0, player.getCurrentPosition());
+        } catch (Throwable ignored) {
+        }
         android.util.Log.w("PM-FATAL", "retry current source #" + fatalRetryCount
-                + " url=" + spec.getUrl());
+                + " url=" + spec.getUrl() + " resume=" + resume);
         try {
             initTrack = false;
-            engine.start(spec, C.TIME_UNSET);
+            engine.start(spec, resume > 0 ? resume : C.TIME_UNSET);
             notifyDanmakuSourceChanged();
             callback.onPrepare();
         } catch (Throwable t) {
