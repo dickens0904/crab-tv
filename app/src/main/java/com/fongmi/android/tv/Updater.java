@@ -32,15 +32,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 public class Updater implements Download.Callback, UpdateListener {
 
-    private final Download download;
+    private Download download;
     private UpdateDialog dialog;
+    /** 版本 JSON 里的 tag（如 v5.6.38），用于固定 APK 下载直链。 */
+    private volatile String apkTag;
     /** 本次检查到的版本号；onCancel 在工作线程写、UI 线程读，故 volatile。 */
     private volatile int currentCode;
     /** 是否由用户手动点设置页触发（只有手动检查才提示「已是最新版本」）。 */
     private volatile boolean manual;
 
     private Updater() {
-        this.download = Download.create(getApk(), getFile());
     }
 
     public static Updater create() {
@@ -56,7 +57,7 @@ public class Updater implements Download.Callback, UpdateListener {
     }
 
     private String getApk() {
-        return Github.getApk(BuildConfig.FLAVOR + "-" + (android.os.Process.is64Bit() ? "arm64_v8a" : "armeabi_v7a"));
+        return Github.getApk(apkTag, BuildConfig.FLAVOR + "-" + (android.os.Process.is64Bit() ? "arm64_v8a" : "armeabi_v7a"));
     }
 
     /** 手动点设置页版本号：清掉「跳过此版本」，强制重新检查一次。 */
@@ -80,6 +81,7 @@ public class Updater implements Download.Callback, UpdateListener {
             JSONObject object = new JSONObject(OkHttp.string(getJson()));
             String name = object.optString("name");
             String desc = object.optString("desc");
+            String tag = object.optString("tag");
             int code = object.optInt("code");
             // 双重判定：版本号 + 版本名。只比 code 时，自编译的高版本（名字更高、code 更低）
             // 会弹出「发现新版本 5.6.18」这种倒退提示；名字不高于本地一律视为已最新。
@@ -88,6 +90,7 @@ public class Updater implements Download.Callback, UpdateListener {
                 return;
             }
             currentCode = code;
+            apkTag = tag;
             App.post(() -> show(activity, name, desc));
         } catch (Exception e) {
             e.printStackTrace();
@@ -135,6 +138,7 @@ public class Updater implements Download.Callback, UpdateListener {
             OfflineCacheManager.get().pauseForUpdate();
         } catch (Throwable ignored) {
         }
+        if (download == null) download = Download.create(getApk(), getFile());
         download.start(this);
     }
 
