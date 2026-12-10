@@ -26,6 +26,9 @@ public class Github {
     /** APK 资产根目录；latest/download 自动指向最新 Release，支持断点续传。 */
     public static final String APK_URL = "https://gh-proxy.com/https://github.com/dickens0904/crab-tv/releases/latest/download";
 
+    /** 指定 tag 的 APK 根目录，避免 GitHub latest 判定错误导致下到旧包。 */
+    private static final String APK_TAG_URL = "https://gh-proxy.com/https://github.com/dickens0904/crab-tv/releases/download";
+
     /** flavor 对应的版本 JSON，例如 mobile.json / leanback.json。 */
     public static String getJson(String name) {
         return URL + "/" + name + ".json";
@@ -37,5 +40,11 @@ public class Github {
      */
     public static String getApk(String name) {
         return APK_URL + "/" + name + ".apk";
+    }
+
+    /** tag 非空时优先用固定 tag；老版本 JSON 没有 tag 字段时退回 latest。 */
+    public static String getApk(String tag, String name) {
+        if (tag == null || tag.trim().isEmpty()) return getApk(name);
+        return APK_TAG_URL + "/" + tag.trim() + "/" + name + ".apk";
     }
 }
