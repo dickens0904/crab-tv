@@ -223,6 +223,17 @@ public class Local implements Process {
         return relativeTo(parent, rootPath);
     }
 
+    /** NanoHTTPD 不同版本 header key 大小写不一致，直接 get("range") 会漏掉 Range，导致 200 全文件而非 206。 */
+    private static String findHeader(Map<String, String> headers, String name) {
+        if (headers == null) return null;
+        String value = headers.get(name);
+        if (value != null) return value;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(name)) return entry.getValue();
+        }
+        return null;
+    }
+
     private record HttpRange(long start, long end, long length, boolean valid, boolean requested) {
 
         public static HttpRange invalid() {
@@ -230,8 +241,8 @@ public class Local implements Process {
         }
 
         public static HttpRange from(long fileLen, Map<String, String> headers, String etag) {
-            String rangeHeader = headers.get("range");
-            String ifRange = headers.get("if-range");
+            String rangeHeader = findHeader(headers, "range");
+            String ifRange = findHeader(headers, "if-range");
             if (ifRange != null && !ifRange.equals(etag)) rangeHeader = null;
             if (rangeHeader == null || !rangeHeader.startsWith("bytes=")) return new HttpRange(0, fileLen - 1, fileLen, true, false);
             String range = rangeHeader.substring(6).trim();
