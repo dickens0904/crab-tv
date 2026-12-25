@@ -110,7 +110,51 @@ public class OfflineDownloader {
     /**
      * @return 可交给本地 /file/ 服务播放的文件（index.m3u8 或 video.xxx）
      */
+    /**
+     * 2026-12-25: 主线路分片 CDN 拒连（典型：svip17.dibgrt.com 返回 Connection reset）时，
+     * 自动切 jimaoys 系播放页的备用线路（lines/line1.m3u8、line2.m3u8）。
+     * 备用地址不依赖 jlplayer 页面，按同 hash 的固定结构拼出来。
+     */
+    private static final Pattern PLAYBACK_PATH = Pattern.compile("^https?://[^/]+/public/playback/([^/]+)/.+$");
+
     public File run(String url, File dir, Progress progress, Canceled canceledCheck) throws Exception {
+        try {
+            return runWithUrl(url, dir, progress, canceledCheck);
+        } catch (Exception primary) {
+            if (canceledCheck != null && canceledCheck.isCanceled()) throw primary;
+            for (String alt : altPlaylists(url)) {
+                if (canceledCheck != null && canceledCheck.isCanceled()) throw primary;
+                try {
+                    // 不同线路的分片同名但内容不同，必须清空，否则断点续传会把坏线路的片当已完成
+                    clearDir(dir);
+                    return runWithUrl(alt, dir, progress, canceledCheck);
+                } catch (Exception ignored) {
+                }
+            }
+            throw primary;
+        }
+    }
+
+    private static List<String> altPlaylists(String url) {
+        List<String> out = new ArrayList<>();
+        if (url == null) return out;
+        Matcher m = PLAYBACK_PATH.matcher(url);
+        if (!m.matches()) return out;
+        String hash = m.group(1);
+        out.add("https://jimaoys83.com/public/playback/" + hash + "/lines/line1.m3u8");
+        out.add("https://jimaoys82.com/public/playback/" + hash + "/lines/line2.m3u8");
+        return out;
+    }
+
+    private static void clearDir(File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isFile()) f.delete();
+        }
+    }
+
+    private File runWithUrl(String url, File dir, Progress progress, Canceled canceledCheck) throws Exception {
         this.sourceUrl = url;
         // 本地下载源要确保 9978 本地 /file/ 服务已启动（App 启动早期可能尚未就绪）
         if (isLocal(hostOf(url))) com.fongmi.android.tv.server.Server.get().start();
