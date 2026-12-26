@@ -1,5 +1,8 @@
 package com.fongmi.android.tv.player.exo;
 
+import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.utils.Notify;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -34,6 +37,8 @@ public final class HlsAdFilter {
     private static final double MAX_AD_SECONDS = 180;
     /** 广告时长占全片比例上限。 */
     private static final double MAX_AD_RATIO = 0.10;
+    /** 去广提示每个 App 进程只弹一次：playlist 会被重复解析/重载，不能每次都刷 Toast。 */
+    private static boolean toastShown;
 
     private HlsAdFilter() {
     }
@@ -121,6 +126,13 @@ public final class HlsAdFilter {
         // playlist、停在 3572s 不再取分片，表现为播放极慢/卡住。这里把结束标记补回来。
         if (text.contains("#EXT-X-ENDLIST") && !out.toString().contains("#EXT-X-ENDLIST")) {
             out.append("#EXT-X-ENDLIST").append('\n');
+        }
+        // 去广提示只显示一次（进程内），避免屏幕下方反复弹出
+        if (!toastShown) {
+            toastShown = true;
+            final int removed = adSegments;
+            android.util.Log.d("HlsAdFilter", "toast once removed=" + removed);
+            App.post(() -> Notify.show("已过滤 " + removed + " 则广告"));
         }
         return out.toString();
     }
