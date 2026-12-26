@@ -27,7 +27,7 @@ public class OkDns implements Dns {
     private volatile Supplier<Doh> supplier;
     private volatile DnsOverHttps doh;
     /** 蜂窝网络(5G/4G)下把 IPv4 排在前面：运营商 IPv6 到部分 CDN 路径质量差，先连 AAAA 会明显拖慢起播。 */
-    private volatile boolean preferIpv4;
+    private volatile boolean preferIpv4 = true;   // 2026-12-26: 双栈默认 IPv4 优先（IPv6 路径劣化时只有双栈域名慢）
 
     public OkDns() {
         this.map = new ConcurrentHashMap<>();
