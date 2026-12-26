@@ -243,6 +243,9 @@ public class OfflineCacheManager {
      */
     private void dispatch() {
         while (!paused) {
+            // 2026-12-26: 播放期间只保留 1 个缓存任务，避免后台缓存把播放带宽挤到很低
+            int cap = com.fongmi.android.tv.player.PlayerManager.isPlaybackActive() ? 1 : MAX_PARALLEL;
+            if (inflight.size() >= cap) break;
             OfflineCache next = nextQueued();
             if (next == null) break;
             String key = next.getKey();
