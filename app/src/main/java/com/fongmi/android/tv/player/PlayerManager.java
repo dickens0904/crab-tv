@@ -145,6 +145,7 @@ public class PlayerManager implements ParseCallback {
         if (engine != null) engine.release();
         engine = null;
         player = null;
+        playbackActive = false;
     }
 
     /**
@@ -252,6 +253,16 @@ public class PlayerManager implements ParseCallback {
 
     public int getPlaybackState() {
         return player.getPlaybackState();
+    }
+
+    /**
+     * 2026-12-26: 全局「正在播放」标记。离线缓存据此在播放期间降并发
+     * （3 路 × 16 分片 = 48 连接会把播放挤到几十 KB/s）。
+     */
+    private static volatile boolean playbackActive;
+
+    public static boolean isPlaybackActive() {
+        return playbackActive;
     }
 
     public boolean isPlaying() {
@@ -894,6 +905,11 @@ public class PlayerManager implements ParseCallback {
     }
 
     private final Player.Listener listener = new Player.Listener() {
+
+        @Override
+        public void onIsPlayingChanged(boolean isPlaying) {
+            playbackActive = isPlaying;
+        }
 
         @Override
         public void onPlaybackStateChanged(int state) {
