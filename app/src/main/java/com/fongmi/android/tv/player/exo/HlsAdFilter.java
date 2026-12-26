@@ -116,6 +116,12 @@ public final class HlsAdFilter {
                 out.append("#EXT-X-DISCONTINUITY").append('\n');
             }
         }
+        // 2026-12-26: 片尾广告块往往带着 #EXT-X-ENDLIST，整块删掉会把点播清单变成"直播"。
+        // 实测 360zy「我的有罪之人」：删掉末尾外域块后 ENDLIST 丢失，EXO 每 2s 重载一次
+        // playlist、停在 3572s 不再取分片，表现为播放极慢/卡住。这里把结束标记补回来。
+        if (text.contains("#EXT-X-ENDLIST") && !out.toString().contains("#EXT-X-ENDLIST")) {
+            out.append("#EXT-X-ENDLIST").append('\n');
+        }
         return out.toString();
     }
 
