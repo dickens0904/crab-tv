@@ -65,6 +65,8 @@ public class OfflineDownloader {
     private static final int BUFFER = 16 * 1024;
     /** 分片并发数。单连接在多数 CDN 上只有几十~几百 KB/s，16 路能把宽带用起来。 */
     private static final int SEG_WORKERS = 16;
+    /** 正在播放时降到 4 路：给播放留带宽，避免 16 路把片源挤到几十 KB/s。 */
+    private static final int PLAY_WORKERS = 4;
     /** 单片最多尝试次数（含签名刷新后的重试）。 */
     private static final int SEG_ATTEMPTS = 5;
     /** 签名刷新结果的有效期：过期时间戳通常在 ~100 分钟量级，60s 内复用同一份新 playlist。 */
@@ -241,7 +243,8 @@ public class OfflineDownloader {
         if (fetches.isEmpty()) throw new IOException("No segments in playlist");
         // 并发下载：单连接跑满也就几十~几百 KB/s，5 路能把宽带用起来。
         // 每片下完先落 .part 再 rename，所以进程被杀后重跑会自动跳过已完成的分片。
-        int workers = Math.min(SEG_WORKERS, fetches.size());
+        int maxWorkers = com.fongmi.android.tv.player.PlayerManager.isPlaybackActive() ? PLAY_WORKERS : SEG_WORKERS;
+        int workers = Math.min(maxWorkers, fetches.size());
         ExecutorService pool = Executors.newFixedThreadPool(workers);
         AtomicInteger finished = new AtomicInteger();
         AtomicLong bytes = new AtomicLong();
