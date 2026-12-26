@@ -100,7 +100,8 @@ public class NetworkPolicy {
         OkHttp.selector().clear();
         OkHttp.dns().clear();
         // 蜂窝网络下 DNS 结果 IPv4 优先（运营商 IPv6 到部分 CDN 路径差，先连 AAAA 会拖慢起播）
-        OkHttp.dns().setPreferIpv4(isCellular());
+        // 2026-12-26: 双栈一律 IPv4 优先（原来只在蜂窝开启，WiFi 下部分 CDN 的 IPv6 路径只有 ~10KB/s）
+        OkHttp.dns().setPreferIpv4(true);
         if (useProxy) {
             if (!lastProxy.isEmpty()) OkHttp.selector().addAll(lastProxy);
             if (!lastHosts.isEmpty()) OkHttp.dns().addAll(lastHosts);
